@@ -1,0 +1,48 @@
+﻿TABLE_SCHEMA                                                                                                                     TABLE_NAME                                                                                                                       COLUMN_NAME                                                                                                                      DATA_TYPE                                                                                                                        CHARACTER_MAXIMUM_LENGTH COLLATION_NAME
+-------------------------------------------------------------------------------------------------------------------------------- -------------------------------------------------------------------------------------------------------------------------------- -------------------------------------------------------------------------------------------------------------------------------- -------------------------------------------------------------------------------------------------------------------------------- ------------------------ --------------------------------------------------------------------------------------------------------------------------------
+TecDoc                                                                                                                           EngineVinMappings                                                                                                                CarId                                                                                                                            int                                                                                                                              NULL                     NULL
+TecDoc                                                                                                                           EngineVinMappings                                                                                                                InsertedAt                                                                                                                       datetime2                                                                                                                        NULL                     NULL
+TecDoc                                                                                                                           EngineVinMappings                                                                                                                VIN                                                                                                                              nvarchar                                                                                                                         20                       Hebrew_CI_AS
+TransportGOV                                                                                                                     v_VehicleRegistration                                                                                                            degem_cd                                                                                                                         int                                                                                                                              NULL                     NULL
+TransportGOV                                                                                                                     v_VehicleRegistration                                                                                                            degem_manoa                                                                                                                      nvarchar                                                                                                                         50                       Hebrew_CI_AS
+TransportGOV                                                                                                                     v_VehicleRegistration                                                                                                            misgeret                                                                                                                         nvarchar                                                                                                                         50                       Hebrew_CI_AS
+TransportGOV                                                                                                                     v_VehicleRegistration                                                                                                            shnat_yitzur                                                                                                                     int                                                                                                                              NULL                     NULL
+TransportGOV                                                                                                                     v_VehicleRegistration                                                                                                            sug_degem                                                                                                                        nvarchar                                                                                                                         10                       Hebrew_CI_AS
+TransportGOV                                                                                                                     v_VehicleRegistration                                                                                                            tozeret_cd                                                                                                                       int                                                                                                                              NULL                     NULL
+TecDoc                                                                                                                           VinEngineMapping                                                                                                                 CarId                                                                                                                            int                                                                                                                              NULL                     NULL
+TecDoc                                                                                                                           VinEngineMapping                                                                                                                 CreatedDate                                                                                                                      datetime2                                                                                                                        NULL                     NULL
+TecDoc                                                                                                                           VinEngineMapping                                                                                                                 VIN                                                                                                                              nvarchar                                                                                                                         50                       Hebrew_CI_AS
+
+Cars        tozeret_NotNumeric degem_NotNumeric shnat_NotNumeric sug_degem_TooLong VinEmpty
+----------- ------------------ ---------------- ---------------- ----------------- -----------
+1005645     0                  0                0                0                 0
+
+sug_degem  Cars
+---------- -----------
+P          932640
+M          73005
+
+SourceTable       CarIdBucket RowsCnt     Vins
+----------------- ----------- ----------- -----------
+EngineVinMappings >0          10175       3414
+VinEngineMapping  >0          19545       5010
+
+DecodedVins VinsWithSeveralTypes VinsMatchedToRegistration VariantsSeeded VariantsWithSeveralTypes DistinctVehicleTypes MapRowsExpected
+----------- -------------------- ------------------------- -------------- ------------------------ -------------------- ---------------
+6880        1793                 3747                      3117           794                      2460                 7323
+
+VinsInBothTables VinsTablesDisagree
+---------------- ------------------
+1544             287
+
+VinsOnSeveralVariants
+---------------------
+1
+
+Variants    Cars        ConflictVariants ConflictCars
+----------- ----------- ---------------- ------------
+35681       1005645     653              44007
+Warning: Null value is eliminated by an aggregate or other SET operation.
+
+
+Completion time: 2026-12-16T09:45:35.6461410+02:00

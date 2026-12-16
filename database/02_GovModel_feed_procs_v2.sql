@@ -16,6 +16,13 @@ GO
       tables and the registration view (avoids "Cannot resolve the collation
       conflict").
    usp_GovModelVariant_Refresh is unchanged.
+   Precheck 2026-12-16 (results/02a_..._Results_2026-12-16.rpt):
+   - Both VIN tables hold successes only (CarId > 0): fix 1 logs 0 rows today; kept
+     for future failed rows.
+   - All VIN / misgeret columns are nvarchar Hebrew_CI_AS: fix 3 is not required
+     today; kept as a guard.
+   - Expected on the first run: Refresh 35,681 variants (653 conflicts, 1,005,645 cars);
+     Seed 3,117 variants, 7,323 map rows, 2,460 vehicle types, ~3,748 decode-log rows.
    ===================================================================== */
 
 /* =====================================================================
