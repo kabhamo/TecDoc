@@ -3,7 +3,7 @@
 ## What this project is
 - BI links Israeli registered vehicles (Ministry of Transport, data.gov.il) to TecDoc (TecAlliance) spare parts.
 - Today the match key is the hand-typed government engine code `degem_manoa` -> typos, wrong and missing parts.
-- Redesign (see `docs/vehicle-matching-redesign.md`): match by **model** (`tozeret_cd` + `degem_cd` + `shnat_yitzur`),
+- Redesign (see `docs/vehicle-matching-redesign.md`): match by **model** (`tozeret_cd` + `degem_cd` + `shnat_yitzur` + `sug_degem`),
   resolved once per model variant to TecDoc vehicle types (`linkageTargetId`) by VIN decode, then parts per vehicle type.
 - Open decisions are tracked in ClickUp task `#z8rp3frnpx` (due 2026-12-18).
 
