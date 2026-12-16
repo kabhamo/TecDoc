@@ -10,7 +10,8 @@ GO
       takes its work list from it. It picks only variants with no candidate yet
       (CandidateCount = 0), so seeded variants are never decoded again, whatever
       the run order of the check procedure (5), and never offers a VIN that is
-      already in the decode log.
+      already in the decode log. Approved 2026-12-16: 1 VIN per normal variant,
+      up to 3 per engine-conflict variant, one per engine family.
    3. COLLATE DATABASE_DEFAULT on every VIN comparison between the two VIN
       tables and the registration view (avoids "Cannot resolve the collation
       conflict").
@@ -248,26 +249,36 @@ GO
    The resolve-models-by-vin job must take its variants and VINs from here.
    - Only Status 'Pending' variants with NO candidate yet (CandidateCount = 0):
      seeded variants are skipped even if the check procedure (5) has not run.
-   - Variants whose earlier VINs all failed are offered again, with VINs not
-     yet in GovModelVinDecode, until VinsTried reaches @MaxVinsPerVariant.
-   - VINs: 17 characters, letters and digits only (masked VINs are skipped).
+   - Approved rule (2026-12-16): 1 billed VIN decode per normal variant, up to 3
+     per engine-conflict variant (VinsTried counts earlier decodes, seeded ones too).
+   - One VIN per government engine family, main family first, so a normal
+     variant is decoded with a car of its main family (not a typo car) and a
+     conflict variant with one car of each of its largest families. Families
+     already tried for the variant (GovModelVinDecode.EngineFamilyGov) are skipped.
+     The job writes the returned EngineFamilyGov into GovModelVinDecode.
+   - VINs: 17 characters, letters and digits only (masked VINs are skipped),
+     never a VIN already in GovModelVinDecode.
    - Largest variants (most registered cars) first.
    Reads: GovModelVariant, GovModelVinDecode, v_VehicleRegistration. Writes nothing.
    ===================================================================== */
 CREATE OR ALTER PROCEDURE TecDoc.usp_GovModelVariant_GetToResolve
-    @MaxVariants       int     = 500,   -- variants returned per call
-    @VinsPerVariant    tinyint = 1,     -- VINs offered per variant per call
-    @MaxVinsPerVariant tinyint = 3      -- total billed decodes allowed per variant
+    @MaxVariants     int     = 500,   -- variants returned per call
+    @MaxVinsNormal   tinyint = 1,     -- billed decodes allowed per normal variant (approved: 1)
+    @MaxVinsConflict tinyint = 3      -- billed decodes allowed per engine-conflict variant (approved: up to 3)
 AS
 BEGIN
     SET NOCOUNT ON;
 
     DROP TABLE IF EXISTS #Cand;
 
-    /* Registered cars of the variants that still need a decode */
+    /* Registered cars of the variants that still need a decode, with their engine family
+       (same normalisation as usp_GovModelVariant_Refresh) */
     SELECT  g.tozeret_cd, g.degem_cd, g.shnat_yitzur, g.sug_degem,
             g.VinsTried, g.IsEngineConflict,
-            UPPER(LTRIM(RTRIM(r.misgeret))) COLLATE DATABASE_DEFAULT AS VIN
+            CASE WHEN g.IsEngineConflict = 1 THEN @MaxVinsConflict ELSE @MaxVinsNormal END
+              - g.VinsTried                                            AS VinsLeft,
+            UPPER(LTRIM(RTRIM(r.misgeret))) COLLATE DATABASE_DEFAULT  AS VIN,
+            f.EngineFamily
     INTO    #Cand
     FROM    TecDoc.GovModelVariant g
     JOIN    TransportGOV.v_VehicleRegistration r
@@ -275,44 +286,65 @@ BEGIN
             AND CAST(r.degem_cd     AS int)      = g.degem_cd
             AND CAST(r.shnat_yitzur AS smallint) = g.shnat_yitzur
             AND CAST(r.sug_degem    AS char(1))  = g.sug_degem
+    CROSS APPLY (SELECT NULLIF(LEFT(UPPER(
+                    REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(LTRIM(RTRIM(r.degem_manoa)),
+                    N' ',N''),N'-',N''),N'.',N''),N'/',N''),N'O',N'0')),3),N'') AS EngineFamily) f
     WHERE   g.Status = 'Pending'
       AND   g.CandidateCount = 0
-      AND   g.VinsTried < @MaxVinsPerVariant;
+      AND   g.VinsTried < CASE WHEN g.IsEngineConflict = 1 THEN @MaxVinsConflict ELSE @MaxVinsNormal END;
 
     ;WITH Variants AS (
         SELECT  TOP (@MaxVariants)
-                tozeret_cd, degem_cd, shnat_yitzur, sug_degem, VinsTried, IsEngineConflict,
+                tozeret_cd, degem_cd, shnat_yitzur, sug_degem, VinsTried, IsEngineConflict, VinsLeft,
                 COUNT(*) AS Cars
         FROM    #Cand
-        GROUP BY tozeret_cd, degem_cd, shnat_yitzur, sug_degem, VinsTried, IsEngineConflict
+        GROUP BY tozeret_cd, degem_cd, shnat_yitzur, sug_degem, VinsTried, IsEngineConflict, VinsLeft
         ORDER BY COUNT(*) DESC, tozeret_cd, degem_cd, shnat_yitzur, sug_degem
     ),
-    Vins AS (
-        SELECT  DISTINCT c.tozeret_cd, c.degem_cd, c.shnat_yitzur, c.sug_degem, c.VIN
+    Families AS (           -- cars per engine family, to order families by size
+        SELECT  tozeret_cd, degem_cd, shnat_yitzur, sug_degem, EngineFamily, COUNT(*) AS FamilyCars
+        FROM    #Cand
+        GROUP BY tozeret_cd, degem_cd, shnat_yitzur, sug_degem, EngineFamily
+    ),
+    Vins AS (               -- one usable, never-decoded VIN per family not tried yet
+        SELECT  c.tozeret_cd, c.degem_cd, c.shnat_yitzur, c.sug_degem, c.EngineFamily, c.VIN,
+                ROW_NUMBER() OVER (PARTITION BY c.tozeret_cd, c.degem_cd, c.shnat_yitzur, c.sug_degem, c.EngineFamily
+                                   ORDER BY c.VIN) AS VinInFamily
         FROM    #Cand c
         WHERE   LEN(c.VIN) = 17
           AND   c.VIN NOT LIKE '%[^0-9A-Z]%'
           AND   NOT EXISTS (SELECT 1 FROM TecDoc.GovModelVinDecode l
                             WHERE l.VIN = CAST(c.VIN AS varchar(20)))
+          AND   NOT EXISTS (SELECT 1 FROM TecDoc.GovModelVinDecode l
+                            WHERE l.tozeret_cd = c.tozeret_cd AND l.degem_cd = c.degem_cd
+                              AND l.shnat_yitzur = c.shnat_yitzur AND l.sug_degem = c.sug_degem
+                              AND l.EngineFamilyGov = c.EngineFamily)
     ),
     Ranked AS (
         SELECT  v.tozeret_cd, v.degem_cd, v.shnat_yitzur, v.sug_degem,
-                v.Cars, v.VinsTried, v.IsEngineConflict, x.VIN,
+                v.Cars, v.VinsTried, v.IsEngineConflict, v.VinsLeft,
+                x.EngineFamily, fa.FamilyCars, x.VIN,
                 ROW_NUMBER() OVER (PARTITION BY v.tozeret_cd, v.degem_cd, v.shnat_yitzur, v.sug_degem
-                                   ORDER BY x.VIN) AS VinRank
+                                   ORDER BY CASE WHEN x.EngineFamily IS NULL THEN 1 ELSE 0 END,  -- cars with a code first
+                                            fa.FamilyCars DESC, x.EngineFamily) AS VinRank
         FROM    Variants v
         JOIN    Vins x
                 ON  x.tozeret_cd = v.tozeret_cd AND x.degem_cd = v.degem_cd
                 AND x.shnat_yitzur = v.shnat_yitzur AND x.sug_degem = v.sug_degem
+                AND x.VinInFamily = 1
+        JOIN    Families fa
+                ON  fa.tozeret_cd = x.tozeret_cd AND fa.degem_cd = x.degem_cd
+                AND fa.shnat_yitzur = x.shnat_yitzur AND fa.sug_degem = x.sug_degem
+                AND (fa.EngineFamily = x.EngineFamily OR (fa.EngineFamily IS NULL AND x.EngineFamily IS NULL))
     )
     SELECT  tozeret_cd, degem_cd, shnat_yitzur, sug_degem, Cars, VinsTried, IsEngineConflict,
-            VIN, VinRank
+            CAST(EngineFamily AS varchar(10)) AS EngineFamilyGov, FamilyCars, VIN, VinRank
     FROM    Ranked
-    WHERE   VinRank <= @VinsPerVariant
-      AND   VinRank <= @MaxVinsPerVariant - VinsTried
+    WHERE   VinRank <= VinsLeft
     ORDER BY Cars DESC, tozeret_cd, degem_cd, shnat_yitzur, sug_degem, VinRank;
-    /* Variants that are not returned because they have no usable VIN left are
-       the 'NoVin' cases: the check / status step marks them, this procedure only reads. */
+    /* Variants not returned because no usable VIN is left are the 'NoVin' cases;
+       variants that used all their decodes without a candidate are 'Unresolved'.
+       The check / status step marks them; this procedure only reads. */
 END;
 GO
 
