@@ -1,10 +1,10 @@
 # Vehicle-to-parts matching: problem and proposed redesign
 
-Status: proposal for review · Author: Mohammad Kabha · Data as of 2026-12-04, preview 2026-12-08 (BITESTSRV) · Updated 2026-12-11 with verified API and database findings
+Status: design approved, implementation in progress · Author: Mohammad Kabha · Data as of 2026-12-04, preview 2026-12-08 (BITESTSRV) · Updated 2026-12-11 with verified API and database findings · Updated 2026-12-16 with approved design changes (model key, matching rules, tables)
 
 ## Summary
 
-BI links registered vehicles (Ministry of Transport data) to TecDoc spare parts through the government engine code, `degem_manoa`. That code is typed by hand, so it often contains typos and inconsistent spellings. When it's wrong, a vehicle gets no parts or the wrong parts. The fixes so far work around individual cases. This document proposes changing the matching key from the engine code to the vehicle's **model** (manufacturer + model code + year), resolved once per model to TecDoc vehicle types.
+BI links registered vehicles (Ministry of Transport data) to TecDoc spare parts through the government engine code, `degem_manoa`. That code is typed by hand, so it often contains typos and inconsistent spellings. When it's wrong, a vehicle gets no parts or the wrong parts. The fixes so far work around individual cases. This document proposes changing the matching key from the engine code to the vehicle's **model** (manufacturer + model code + year + vehicle class), resolved once per model to TecDoc vehicle types.
 
 ## The problem
 
@@ -37,20 +37,34 @@ BI dashboard
 
 The registration data already has a structured model key that is assigned by system, not typed per car:
 
-**`tozeret_cd` + `degem_cd` + `shnat_yitzur`** (manufacturer, government model code, year)
+**`tozeret_cd` + `degem_cd` + `shnat_yitzur` + `sug_degem`** (manufacturer, government model code, year, vehicle class `P` private / `M` commercial)
+
+Validated: **35,681** model variants with zero duplicate keys, covering all 1,005,645 registered cars. Only **389 cars (220 variants)** have no row in `TransportGOV.VehicleModelCatalog`.
 
 TecDoc links parts to **vehicle types** (`linkageTargetId`), not to engine codes. `TecDoc.EngineArticles` already stores that ID.
+
+**Data sources**
+
+| Source | Used for |
+|---|---|
+| `TransportGOV.v_VehicleRegistration` | Vehicles, VINs, government engine codes (`degem_manoa`) |
+| `TransportGOV.VehicleModelCatalog` | Fuel, engine capacity and horsepower per model variant |
+| `TecDoc.EngineVinMappings`, `TecDoc.VinEngineMapping` | VINs already decoded by TecDoc, used to seed the map without new calls |
 
 ```
 Vehicle ──model key──▶ TecDoc.GovModelVehicleMap ──linkageTargetId──▶ parts
                        (resolved once per model)
 ```
 
-1. **Resolve each model variant once.** Decode one or a few VINs of each new model variant with `getVehiclesByVIN` and store the TecDoc vehicle types in a mapping table (model key → `linkageTargetId`, TecDoc engine code, sample VIN, source, confidence, status, checked-at).
-   - When TecDoc returns several candidates, check each one against the government data: fuel type and year from the registration, engine capacity and power from the government model catalog (the registration has no engine capacity or power; see [Appendix: verified data](#appendix-verified-data)). Every candidate is stored with a pass / fail / not-checked flag per check; the ones that pass are selected and get a confidence flag. Filtered-out candidates stay in the table (not selected), so a tolerance can be changed and re-applied without new TecDoc calls.
+1. **Resolve each model variant once.** Seed the map from VINs TecDoc already decoded first, then decode VINs only for variants still without a candidate: **1 VIN per normal variant, up to 3 for engine-conflict variants**, with `getVehiclesByVIN`. Store the TecDoc vehicle types in a mapping table (model key → `linkageTargetId`, sample VIN, source, check flags, selected, confidence, checked-at).
+   - **Keep every candidate** TecDoc returns, with one flag per check: `P` pass, `E` pass with an exception, `F` fail, `N` not checked. Candidates that aren't selected stay in the table, so a rule can be changed and re-applied without new TecDoc calls.
+   - **Checks** against the government data:
+     - Fuel: from `VehicleModelCatalog` first, the registration when the catalog value is unknown. LPG counts as Petrol. Hybrid vs petrol is compatible but flagged `E`.
+     - Year inside TecDoc's production period; engine capacity and power from `VehicleModelCatalog`. A missing capacity or power value gives `N` (not checked).
+   - **Selection:** a candidate is selected automatically only when it is the **only eligible one** (no check failed). Several eligible candidates → variant `Ambiguous`; none → `Unresolved`. A manual override always takes priority.
+   - **Engine codes** are only diagnostics: normalised (uppercase, spaces / `-` / `.` / `/` removed, `O` replaced by `0`); the engine family is the first 3 normalised characters. A variant is an **engine conflict** when it has at least 10 cars with an engine code, at least 2 of them outside the main family, and the main family is under 95%.
    - The TecDoc details the checks use (fuel, capacity, power, production period, engine codes) come from `getLinkageTargets` and are stored once per vehicle type.
-   - Record failures, so they're not paid for again.
-   - A small manual-override table covers what TecDoc can't decode.
+   - Every billed VIN decode is logged, failures included, so it's never paid for twice.
 2. **Fetch parts per vehicle type** (`linkageTargetId`). That's the call `fetch-articles-by-engine` already makes internally.
 3. **BI joins** vehicle → model map → `linkageTargetId` → parts. The TecDoc engine code is an attribute of the vehicle type. `degem_manoa` stays for display and a data-quality report ("government engine code disagrees with TecDoc").
 4. **Store relationships once.** No per-code copy rows: the many-to-many between models, vehicle types and parts lives in link tables and is joined when queried.
@@ -122,14 +136,14 @@ In short: the missing decode is why the car shows **nothing** today; the engine-
 
 | | |
 |---|---|
-| Model variants in `v_VehicleRegistration` | **35,512**, covering all 1,005,645 vehicles |
+| Model variants in `v_VehicleRegistration` | **35,681** on the 4-part key (zero duplicate keys), covering all 1,005,645 vehicles; 389 cars (220 variants) missing from `VehicleModelCatalog`. The rows below were counted on the earlier 3-part key (35,512 variants) |
 | Variants with 10+ vehicles | **9,844**, covering 944,837 vehicles (**94%**) |
 | Variants already VIN-decoded (free to reuse) | 3,110, from both `TecDoc.EngineVinMappings` and the older `TecDoc.VinEngineMapping` (2,403 from the new table alone); 797 of them have more than one TecDoc vehicle type |
 | TecDoc vehicle types in those decodes | about 4,568 (2,369 in `EngineVinMappings`, 2,199 more only in `VinEngineMapping`); each needs its details from `getLinkageTargets` once |
 | TecDoc vehicle types that already have parts | 7,035 |
 | Variants with no usable VIN (all masked) | 1,064 |
 
-- **One-time:** about 1–3 TecDoc calls per variant, roughly **15–25K calls** for 94% coverage.
+- **One-time:** 1 VIN decode per variant (up to 3 for engine-conflict variants), only for variants the seed doesn't cover; roughly **15–25K calls** for 94% coverage.
 - **Monthly:** only new model variants, expected to be a few hundred calls.
 - **Details backfill:** `getLinkageTargets` accepts several vehicle types in one request, so the ~4,568 already-decoded types are fetched in batches. Whether it's billed separately from `getVehiclesByVIN` is still to be confirmed with TecAlliance.
 
@@ -147,15 +161,23 @@ Both, but most of the TecDoc API code already exists. The government loader need
 | Where | Change |
 |---|---|
 | **TecDoc repo (C# console app)** | New job `resolve-models-by-vin`: reads new model variants from the database, decodes one or a few VINs per variant with the existing `getVehiclesByVIN` / `getLinkageTargets` calls, stores **every** vehicle type TecDoc returns (today's job keeps one: for the Kangoo VIN TecDoc returned 2 types and `EngineVinMappings` kept only `128473`), checks candidates by fuel type, year, engine capacity and power, and writes the result **including failures**. A one-time batched `getLinkageTargets` backfill for the ~4,568 already-decoded vehicle types. New job (or a mode of `fetch-articles-by-engine`) that fetches parts per vehicle type (`linkageTargetId`) for types that have none yet; `getArticles` per linkage target is already implemented. README and offline tests. |
-| **Database (EnterpriseDatalake)** | New tables: model → TecDoc vehicle type map (one row per candidate, with per-check match flags, selected flag, source, confidence, status, checked-at), manual overrides, TecDoc vehicle type details (from `getLinkageTargets`) with a child table of engine codes (one type can have several, e.g. `K9K872`/`K9K873`), and the government model catalog (engine capacity, power, fuel, drive technology per model variant). Stored procedures the jobs read from and write to. A BI view: vehicle → model map → vehicle type → engine code and parts. Later: remove the copy rows and `IsGovCodeCopy` from `TecDoc.EngineArticles`, and retire `TecDoc.GovToTecDocEngineMapping` and `TecDoc.SyncEngineArticlesGovCodes`. |
+| **Database (EnterpriseDatalake)** | **Created** (`01_GovModel_tables.sql`): `TecDoc.GovModelVariant` (variant status and conflict flag), `TecDoc.GovModelVehicleMap` (candidates, check flags, selection), `TecDoc.GovModelVinDecode` (VIN decode history), `TecDoc.VehicleTypeDetails` (TecDoc specifications), `TecDoc.VehicleTypeEngines` (TecDoc engine codes; one type can have several, e.g. `K9K872`/`K9K873`), `TecDoc.GovModelOverride` (manual overrides), `TecDoc.FuelTypeMap` (fuel normalisation). Stored procedures the jobs read from and write to. A BI view: vehicle → model map → vehicle type → engine code and parts. Later: remove the copy rows and `IsGovCodeCopy` from `TecDoc.EngineArticles`, and retire `TecDoc.GovToTecDocEngineMapping` and `TecDoc.SyncEngineArticlesGovCodes`. |
 | **SQL Server Agent** | One monthly chain: government load (including the model catalog) → `resolve-models-by-vin` (new variants only) → fetch parts (new vehicle types only) → refresh BI tables. |
 | **BI dashboard** | Join the registration view to the new BI view on the vehicle instead of joining `GovToTecDocEngineMapping` on `degem_manoa`. |
-| **DataGovTransporationAPI (government loader)** | Add the model catalog "תוצרים ודגמים של כלי רכב פרטי ומסחרי" (resource `142afde2-6228-49f9-8a29-9b6c3a0cbe40`) to `ResourceIds` in `Program.cs`, next to `VehicleRegistrationData` and `HeavyVehicles`. It's the only government source of engine capacity and power per model variant. |
+| **DataGovTransporationAPI (government loader)** | **Done:** the model catalog is loaded into `TransportGOV.VehicleModelCatalog`. It's the only government source of engine capacity and power per model variant. |
+
+## Implementation status (2026-12-16)
+
+- Tables: created in EnterpriseDatalake (`01_GovModel_tables.sql`).
+- Stored procedures prepared, execution not yet confirmed:
+  - `TecDoc.usp_GovModelVariant_Refresh`: fills `GovModelVariant` with new variants and recalculates the engine-conflict flag.
+  - `TecDoc.usp_GovModelVehicleMap_Seed`: reuses the VINs already decoded (both VIN tables) as candidates, with no TecDoc calls.
+- Next: validate the populated tables → backfill `getLinkageTargets` details → implement candidate evaluation (checks and selection) → pilot VIN resolution.
 
 ## Migration plan
 
 1. Keep the current pipeline running.
-2. Load the government model catalog and backfill TecDoc details for the already-decoded vehicle types.
+2. Load the government model catalog (done) and backfill TecDoc details for the already-decoded vehicle types.
 3. **Pilot:** resolve the top ~500 model variants (about 1,000 calls) and compare with the current mapping for BMW and VW.
 4. Build the BI view on the new map and let the BI developer compare both side by side.
 5. Switch the dashboard.
@@ -169,11 +191,13 @@ Tracked in ClickUp `#z8rp3frnpx` (due 2026-12-18).
 
 | Decision | Status |
 |---|---|
-| Candidate filtering | **Decided (hybrid), 2026-12-10.** All candidates are stored with match flags. A candidate is not selected only when both sides have a value and they clearly disagree; a missing value passes and is flagged. A manual override always wins. |
+| Candidate filtering | **Decided, 2026-12-16** (replaces the 2026-12-10 hybrid rule). All candidates are stored with flags `P` / `E` / `F` / `N`. A candidate is eligible when no check failed; a missing value gives `N`. It is selected automatically only when it is the only eligible candidate; otherwise the variant is `Ambiguous` (several) or `Unresolved` (none). A manual override always wins. |
 | Filter tolerances | **Decided, 2026-12-11.** Year: passes inside TecDoc's production period; within 1 year of an edge passes with an edge flag; a missing end date means still in production. Engine capacity: ±50 cc. Power: ±5% (government `koah_sus` vs TecDoc `horsePowerFrom`/`horsePowerTo`, both in HP). |
-| When no candidate passes | *Proposed:* keep all rows, select none, status = unresolved, so BI shows no parts (as in the Macan example). |
+| When no candidate passes | **Decided, 2026-12-16:** keep all rows, select none, status `Unresolved`, so BI shows no parts (as in the Macan example). |
+| Fuel and engine-code rules | **Decided, 2026-12-16.** Fuel: catalog first, registration if the catalog value is unknown; LPG = Petrol; hybrid vs petrol passes with `E`. Engine codes: normalised (uppercase, no spaces / `-` / `.` / `/`, `O` → `0`); family = first 3 characters, diagnostics only; engine conflict = main family under 95% with at least 10 cars with a code and 2 outside the main family. |
+| VIN decodes per variant | **Decided, 2026-12-16:** seed from existing decodes first; then 1 VIN per normal variant, up to 3 for engine-conflict variants. |
 | Vehicle-class tie-breaker | *Proposed:* government `sug_degem` `P` prefers TecDoc `V` (passenger car), `M` prefers `L` (light commercial). Only breaks ties; never removes the last candidate. |
-| Seed source | *Proposed:* seed from both VIN tables (3,110 variants). In the older table, `SourceVIN` and `AttemptNumber` are empty in all 19,545 rows, and the seed matches each VIN to its own registered car. |
+| Seed source | **Decided, 2026-12-16:** seed from both VIN tables (3,110 variants on the 3-part key) before any paid TecDoc call. In the older table, `SourceVIN` and `AttemptNumber` are empty in all 19,545 rows, and the seed matches each VIN to its own registered car. |
 | Minimum confidence BI shows by default | *Proposed:* High + Medium. |
 | Who maintains the manual-override table | Open. *Suggestion:* one named owner on the BI team, weekly review of unresolved and ambiguous variants. |
 | One-time TecDoc budget | Open: about 15–25K `getVehiclesByVIN` calls for the full resolve, plus the details backfill. *Suggestion:* approve the ~500-variant pilot first. Depends on whether `getLinkageTargets` is billed separately. |
